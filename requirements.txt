@@ -1,0 +1,21 @@
+# SnapRoll - install with:  pip install -r requirements.txt   (Python 3.11)
+#
+# Versions are pinned on purpose: Windows Smart App Control blocks some of the
+# newest builds of OpenCV and pandas ("An Application Control policy has blocked
+# this file"). These versions load correctly with it switched on.
+
+deepface==0.0.106
+retina-face==0.0.19
+onnxruntime==1.32.0        # runs all the AI models (no TensorFlow or PyTorch needed)
+opencv-contrib-python-headless==4.10.0.84
+numpy==2.0.2
+pandas==2.2.3
+pyarrow==26.0.1
+pillow==13.0.0
+streamlit==1.68.0
+
+# The website (server.py). Already installed together with streamlit; pinned here
+# because server.py uses them directly.
+starlette==1.10.0
+uvicorn==0.57.0
+python-multipart==0.0.34

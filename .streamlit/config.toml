@@ -1,0 +1,24 @@
+[server]
+# Only this laptop can open the app. Keep it this way even with the login: the
+# connection is not encrypted, so passwords could be read by others on the Wi-Fi.
+address = "localhost"
+maxUploadSize = 50  # MB per photo
+
+[browser]
+gatherUsageStats = false
+
+# Colours of the web page: dark with emerald green.
+# The banner and card colours are at the top of app.py.
+[theme]
+base = "dark"
+primaryColor = "#059669"
+backgroundColor = "#0B1310"
+secondaryBackgroundColor = "#14211C"
+textColor = "#E6F4EC"
+linkColor = "#34D399"
+baseRadius = "large"
+
+[theme.sidebar]
+backgroundColor = "#07100C"
+secondaryBackgroundColor = "#12241D"
+textColor = "#E6F4EC"

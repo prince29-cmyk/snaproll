@@ -1,0 +1,31 @@
+# Python
+venv/
+__pycache__/
+
+# Student data - never upload this
+*.db
+*.db-journal
+
+# Passwords and keys
+.env
+.streamlit/secrets.toml
+
+# Test photos of real people
+test_photos/
+
+# Output of accuracy_test.py (shows faces)
+accuracy_result.jpg
+
+# Public LFW dataset and its results (downloaded by benchmark_lfw.py)
+datasets/
+lfw_results.csv
+
+# Copies of the database made before a restore (face data inside)
+backups/
+*.db.bak
+
+# A different project that happens to live in this folder
+anime-website/
+
+# Personal editor settings
+.vscode/
