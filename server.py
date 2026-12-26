@@ -15,11 +15,16 @@ Only face embeddings (numbers) are ever saved, never photos.
 """
 
 import base64
+import hashlib
 import io
 import json
 import math
 import os
+import hmac
 import secrets
+import socket
+import sys
+import sqlite3
 import tempfile
 import threading
 import time
@@ -48,6 +53,9 @@ WEB = ROOT / "web"
 BACKUP_FOLDER = ROOT / "backups"
 
 HOST = "127.0.0.1"                  # only this laptop can open it
+# python server.py --lan : phones on the same Wi-Fi may open ONLY the QR
+# check-in page. Every other page still works only on this laptop.
+LAN = "--lan" in sys.argv or os.environ.get("SNAPROLL_LAN") == "1"
 PORT = int(os.environ.get("SNAPROLL_PORT", 8502))
 LOW_ATTENDANCE = 75                 # percent
 MAX_PHOTOS = 3                      # class photos per scan
@@ -56,6 +64,7 @@ MAX_BACKUP_BYTES = 200 * 1024 * 1024
 MATCH_DEFAULT = 0.40
 SESSION_COOKIE = "snaproll"
 SESSION_IDLE = 8 * 60 * 60          # signed out after 8 hours without a click
+AUTO_BACKUP_KEEP = 7                # daily automatic backups kept (the newest ones)
 EMAIL_ACTION = "Emailed attendance alert"
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -104,10 +113,69 @@ def get_engine():
 
 # ================================================================== Sessions
 # A random token in an HttpOnly cookie points to the visit's data, which stays
-# in this server's memory (never in the browser).
+# on the server (never in the browser). Who is signed in is also saved in
+# sessions.db, so restarting the server does not sign everybody out. Only a
+# hash of each token is saved, and only these keys (never scans or photos):
+SAVED_KEYS = ("teacher", "student", "demo", "pin_for")
 
 SESSIONS = {}
 _sessions_lock = threading.Lock()
+
+
+def _store():
+    path = db.DB_PATH.with_name("sessions.db")
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, "
+                 "data TEXT NOT NULL, seen REAL NOT NULL)")
+    return conn
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _load_saved(token, now):
+    """The saved sign-in for this token, or None."""
+    try:
+        conn = _store()
+        try:
+            with conn:
+                conn.execute("DELETE FROM sessions WHERE seen < ?", (now - SESSION_IDLE,))
+                row = conn.execute("SELECT data FROM sessions WHERE token_hash = ?",
+                                   (_hash(token),)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    data = json.loads(row[0])
+    return {k: v for k, v in data.items() if k in SAVED_KEYS}
+
+
+def _save_session(token, session, forget=None):
+    """Save who is signed in (at most every 5 minutes if nothing changed)."""
+    data = json.dumps({k: session[k] for k in SAVED_KEYS if k in session}, sort_keys=True)
+    now = time.time()
+    if (forget is None and session.get("_saved") == data
+            and now - session.get("_saved_at", 0) < 300):
+        return
+    try:
+        conn = _store()
+        try:
+            with conn:
+                if forget:
+                    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(forget),))
+                if data == "{}":
+                    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),))
+                else:
+                    conn.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
+                                 (_hash(token), data, now))
+        finally:
+            conn.close()
+        session["_saved"], session["_saved_at"] = data, now
+    except sqlite3.Error:
+        pass                         # the visit still works; it just is not saved
 
 
 class SignedOut(Exception):
@@ -126,6 +194,10 @@ def _find_session(request):
             del SESSIONS[old]
         if token in SESSIONS:
             SESSIONS[token]["_seen"] = now
+            return token, SESSIONS[token]
+        saved = _load_saved(token, now) if token else None
+        if saved:
+            SESSIONS[token] = {**saved, "_seen": now}
             return token, SESSIONS[token]
         token = secrets.token_urlsafe(32)
         SESSIONS[token] = {"_seen": now, "_new": True}
@@ -330,12 +402,14 @@ async def _read(request, upload):
 
 
 def _with_cookie(response, token, session):
+    old_token = None
     if session.pop("_rotate", False):
         with _sessions_lock:
             SESSIONS.pop(token, None)
-            token = secrets.token_urlsafe(32)
+            old_token, token = token, secrets.token_urlsafe(32)
             SESSIONS[token] = session
         session["_new"] = True
+    _save_session(token, session, forget=old_token)
     if session.pop("_new", False):
         response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict",
                             max_age=SESSION_IDLE, path="/")
@@ -436,6 +510,38 @@ def attendance_advice(present, classes):
 def percent_by(records, column):
     attended = (records["status"] != "Absent").groupby(records[column]).mean() * 100
     return [{"label": str(k), "value": round(float(v), 1)} for k, v in attended.items()]
+
+
+TREND_DAYS = 14          # "recent" = the last 2 weeks of classes
+TREND_DROP = 20          # warn when attendance fell by this many points or more
+                         # (smaller drops are usually just normal ups and downs)
+TREND_MIN_CLASSES = 4    # ...and the student had at least this many classes in each part
+
+
+def falling_students(records):
+    """
+    Students whose attendance in the last 2 weeks is much lower than before.
+    Spots a problem early, often before the student is below 75%.
+    """
+    if records.empty:
+        return []
+    dates = pd.to_datetime(records["date"])
+    cut = dates.max() - pd.Timedelta(days=TREND_DAYS)
+    attended = records["status"].isin(["Present", "OD"])
+    table = pd.DataFrame({"roll": records["roll"], "name": records["name"],
+                          "recent": dates > cut, "attended": attended})
+    out = []
+    for (roll, name), group in table.groupby(["roll", "name"]):
+        recent, before = group[group["recent"]], group[~group["recent"]]
+        if len(recent) < TREND_MIN_CLASSES or len(before) < TREND_MIN_CLASSES:
+            continue
+        now_pct = 100.0 * recent["attended"].mean()
+        old_pct = 100.0 * before["attended"].mean()
+        if old_pct - now_pct >= TREND_DROP:
+            out.append({"roll": roll, "name": name, "before": round(float(old_pct), 1),
+                        "recent": round(float(now_pct), 1), "drop": round(float(old_pct - now_pct), 1),
+                        "overall": round(100.0 * float(group["attended"].mean()), 1)})
+    return sorted(out, key=lambda row: -row["drop"])
 
 
 def no_classes_message():
@@ -819,6 +925,7 @@ def dashboard(visit, data):
                   "classes": len(records[["date", "subject"]].drop_duplicates()),
                   "average": pct(summary["percentage"].mean()), "low": len(low)},
         "low": low_rows, "summary": rows(summary), "email": email,
+        "falling": falling_students(records), "trend_days": TREND_DAYS,
         "by_subject": percent_by(records, "subject") if records["subject"].nunique() > 1 else [],
         "by_date": by_date[-14:], "more_dates": len(by_date) > 14,
         "records": rows(records[["date", "section", "subject", "roll", "name", "status"]]),
@@ -1489,13 +1596,23 @@ SECURITY_HEADERS = {
 
 async def index(request):
     """The one HTML page. ?v= makes the browser fetch new CSS/JS after an update."""
-    version = int(max((WEB / name).stat().st_mtime for name in ("app.js", "style.css")))
+    version = int(max((WEB / name).stat().st_mtime for name in ("app.js", "style.css", "theme.js")))
     page = (WEB / "index.html").read_text(encoding="utf-8").replace("{{v}}", str(version))
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
 async def favicon(request):
     return FileResponse(WEB / "favicon.svg", media_type="image/svg+xml")
+
+
+# What another device on the Wi-Fi may open in --lan mode: the page itself and
+# the student check-in. Everything else answers "only on the teacher's laptop".
+LAN_OPEN = {"/", "/favicon.ico", "/api/me", "/api/checkin", "/api/checkin/info"}
+
+
+def _from_this_laptop(scope):
+    client = scope.get("client")
+    return not client or client[0] in ("127.0.0.1", "::1", "localhost")
 
 
 class Headers:
@@ -1505,6 +1622,13 @@ class Headers:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not _from_this_laptop(scope):
+            path = scope.get("path", "")
+            if path not in LAN_OPEN and not path.startswith("/static/"):
+                response = JSON({"error": "This page opens only on the teacher's laptop. "
+                                          "Phones can only use the QR check-in."},
+                                status_code=403)
+                return await response(scope, receive, send)
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 existing = {k.lower() for k, _ in message.get("headers", [])}
@@ -1570,6 +1694,11 @@ def _routes():
         ("/api/t/od-requests", od_requests, get),
         ("/api/t/od-requests/decide", decide_od, post),
         ("/api/t/od-requests/proof", teacher_proof, get),
+        ("/api/t/checkin/start", checkin_start, post),
+        ("/api/t/checkin", checkin_status, get),
+        ("/api/t/checkin/stop", checkin_stop, post),
+        ("/api/checkin/info", checkin_info, get),
+        ("/api/checkin", checkin, post),
     ]
     routes = [Route(path, function, methods=methods) for path, function, methods in endpoints]
     routes += [Route("/", index), Route("/favicon.ico", favicon),
@@ -1577,10 +1706,186 @@ def _routes():
     return routes
 
 
+# ============================================================ QR check-in
+# A backup for students the camera misses (mask, bad light, hidden face).
+# The teacher shows a QR code; the student scans it on their phone (same Wi-Fi),
+# signs in with their roll number + password, and appears in the teacher's list.
+# The teacher approves who is really in class before anything is saved.
+#  - the code inside the QR changes every 20 seconds, so a photo of it sent to a
+#    friend at home stops working almost at once
+#  - one phone (browser) can check in only one student per class
+#  - a check-in is open for 10 minutes at most
+
+CHECKIN_MINUTES = 10
+CHECKIN_STEP = 20                    # seconds each QR code is valid (plus the one before)
+CHECKINS = {}                        # id -> check-in (in memory only)
+_checkin_lock = threading.Lock()
+_checkin_secret = secrets.token_bytes(32)
+
+
+def _checkin_code(checkin_id, step=None):
+    step = int(time.time() // CHECKIN_STEP) if step is None else step
+    mac = hmac.new(_checkin_secret, f"{checkin_id}:{step}".encode(), hashlib.sha256)
+    return mac.hexdigest()[:10]
+
+
+def _find_checkin(code):
+    """The open check-in for a code from the QR, or a ValueError."""
+    checkin_id, _, token = (code or "").partition("-")
+    with _checkin_lock:
+        item = CHECKINS.get(checkin_id)
+    if not item or item["closed"] or time.time() > item["until"]:
+        raise ValueError("This check-in is closed. Ask your teacher to show the QR code again.")
+    step = int(time.time() // CHECKIN_STEP)
+    if not any(hmac.compare_digest(token, _checkin_code(checkin_id, s)) for s in (step, step - 1)):
+        raise ValueError("This QR code has expired. Scan the code on the teacher's screen again.")
+    return item
+
+
+def lan_address():
+    """This laptop's address on the Wi-Fi (what a phone must open)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("10.255.255.255", 1))     # sends nothing; picks the Wi-Fi card
+            return probe.getsockname()[0]
+    except OSError:
+        return socket.gethostbyname(socket.gethostname())
+
+
+def qr_picture(link):
+    import qrcode
+    import qrcode.image.svg
+    image = qrcode.make(link, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2)
+    buffer = io.BytesIO()
+    image.save(buffer)
+    return "data:image/svg+xml;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _checkin_view(item):
+    code = f"{item['id']}-{_checkin_code(item['id'])}"
+    link = f"http://{item['address']}:{PORT}/#/checkin/{code}"
+    names = {s["roll"]: s["name"] for s in db.get_students([item["section"]])}
+    return {
+        "id": item["id"], "link": link, "qr": qr_picture(link), "lan": LAN,
+        "seconds_left": max(0, int(item["until"] - time.time())),
+        "refresh_in": CHECKIN_STEP - int(time.time()) % CHECKIN_STEP,
+        "closed": item["closed"] or time.time() > item["until"],
+        "students": [{"roll": roll, "name": names.get(roll, roll), "at": at}
+                     for roll, at in sorted(item["rolls"].items(), key=lambda x: x[1])],
+    }
+
+
+def _my_checkin(visit, data):
+    with _checkin_lock:
+        item = CHECKINS.get(text(data, "id"))
+    if not item or item["teacher"] != visit.teacher or item["demo"] != visit.demo:
+        raise ValueError("This check-in was not found. Start a new one.")
+    return item
+
+
+@api("teacher")
+def checkin_start(visit, data):
+    section, subject = visit.need_class(text(data, "section"), text(data, "subject"))
+    day = a_date(text(data, "date"))
+    if not LAN:
+        raise ValueError("QR check-in needs phones to reach this laptop. Stop SnapRoll and "
+                         "start it with:  python server.py --lan   (then allow it on "
+                         "private networks if Windows asks).")
+    now = time.time()
+    with _checkin_lock:
+        for old in [k for k, v in CHECKINS.items() if now > v["until"] + 3600]:
+            del CHECKINS[old]
+        for item in CHECKINS.values():          # one open check-in per teacher
+            if item["teacher"] == visit.teacher:
+                item["closed"] = True
+        checkin_id = secrets.token_hex(6)
+        CHECKINS[checkin_id] = {
+            "id": checkin_id, "teacher": visit.teacher, "demo": visit.demo,
+            "path": str(db.current_path()), "section": section, "subject": subject,
+            "date": day.isoformat(), "until": now + CHECKIN_MINUTES * 60, "closed": False,
+            "rolls": {}, "address": lan_address()}
+    return _checkin_view(CHECKINS[checkin_id])
+
+
+@api("teacher")
+def checkin_status(visit, data):
+    return _checkin_view(_my_checkin(visit, data))
+
+
+@api("teacher")
+def checkin_stop(visit, data):
+    _my_checkin(visit, data)["closed"] = True
+
+
+@api()
+def checkin_info(visit, data):
+    """For the student's phone: which class this QR code is for."""
+    item = _find_checkin(text(data, "code", 40))
+    return {"section": item["section"], "subject": item["subject"], "date": item["date"]}
+
+
+@api()
+def checkin(visit, data):
+    item = _find_checkin(text(data, "code", 40))
+    roll = text(data, "roll", 40).upper()
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
+    if not roll or not password:
+        raise ValueError("Type your roll number and password.")
+    done_here = visit.session.setdefault("checked_in", {})
+    if done_here.get(item["id"]) not in (None, roll):
+        raise ValueError(f"This phone already checked in {done_here[item['id']]}. "
+                         "Each student must use their own phone.")
+    with db.using(Path(item["path"])):
+        auth.student_login(roll, password)
+        student = db.get_student(roll)
+    if not student or student["section"] != item["section"]:
+        raise ValueError(f"You are not in {item['section']}.")
+    with _checkin_lock:
+        item["rolls"].setdefault(roll, datetime.now().strftime("%H:%M:%S"))
+    done_here[item["id"]] = roll
+    return {"message": f"Checked in for {item['subject']}, {student['name']}. "
+                       "Your teacher will confirm it."}
+
+
+# ============================================================ Daily backup
+# Once a day the real database is copied to backups/auto_YYYY-MM-DD.db.
+# Only the newest AUTO_BACKUP_KEEP copies are kept. (Demo data is not backed up.)
+
+def auto_backup(today=None):
+    """Make today's automatic backup if it is not there yet. Returns its path or None."""
+    today = today or date.today()
+    if not db.DB_PATH.exists():
+        return None
+    BACKUP_FOLDER.mkdir(parents=True, exist_ok=True)
+    target = BACKUP_FOLDER / f"auto_{today.isoformat()}.db"
+    if target.exists():
+        return None
+    temp = target.with_suffix(".part")
+    with db.using(db.DB_PATH):
+        db.backup_to(temp)
+    temp.replace(target)
+    for old in sorted(BACKUP_FOLDER.glob("auto_*.db"))[:-AUTO_BACKUP_KEEP]:
+        try:
+            old.unlink()
+        except OSError:              # open somewhere else; try again tomorrow
+            pass
+    return target
+
+
+def _backup_loop():
+    while True:
+        try:
+            auto_backup()
+        except Exception as error:   # never stop the server because of a backup
+            print("Automatic backup failed:", error)
+        time.sleep(60 * 60)          # check again every hour
+
+
 @asynccontextmanager
 async def lifespan(app):
     db.init_db()
     threading.Thread(target=_warm_up, daemon=True).start()
+    threading.Thread(target=_backup_loop, daemon=True).start()
     yield
 
 
@@ -1592,4 +1897,8 @@ app = Headers(Starlette(routes=_routes(), lifespan=lifespan,
 if __name__ == "__main__":
     import uvicorn
     print(f"SnapRoll website: http://localhost:{PORT}   (Ctrl+C to stop)")
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    if LAN:
+        print(f"QR check-in is on: phones on this Wi-Fi can reach http://{lan_address()}:{PORT}"
+              " (check-in page only)")
+    bind = os.environ.get("SNAPROLL_BIND") or ("0.0.0.0" if LAN else HOST)   # tests use 127.0.0.1
+    uvicorn.run(app, host=bind, port=PORT, log_level="warning")

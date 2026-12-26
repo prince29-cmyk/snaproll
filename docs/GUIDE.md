@@ -33,6 +33,37 @@ The old Streamlit version (`app.py`) still works if you ever need it:
 The first use downloads about 210 MB of AI models, so run one scan on good internet
 before a demo. After that SnapRoll works offline.
 
+**Signed in after a restart.** Who is signed in is saved in `sessions.db` (only a hash of
+each sign-in token, never photos or scans), so restarting `server.py` does not sign
+anybody out. A visit with no click for 8 hours is still signed out.
+
+**Dark mode.** Click 🌙 (front page header, or at the bottom of the menu) to switch; ☀️
+switches back. The choice is remembered in that browser. The first time, SnapRoll follows
+the computer's own light/dark setting.
+
+### QR check-in (phones on the same Wi-Fi)
+
+For students the camera misses (mask, bad light, hidden behind someone). Start SnapRoll with:
+
+```powershell
+python server.py --lan
+```
+
+Windows may ask whether Python may use the network: allow **Private networks** only. In
+this mode, phones on the same Wi-Fi can open **only the check-in page**. Every teacher and
+student page still opens only on this laptop.
+
+1. On **Take Attendance**, choose the class and click **📱 Start QR check-in**.
+2. Students scan the QR code with their phone camera and type their roll number and
+   SnapRoll password. They need a student account (made with **Create account**).
+3. Their names appear in your list within 3 seconds. Tick the students who are really in
+   class and click **Mark approved as present**. They are then ticked in the review list
+   after *Find students*, or click **Save with QR check-ins only** if you took no photo.
+
+Safety: the code in the QR changes every 20 seconds (a photo of it sent to a friend at home
+stops working at once), one phone can check in only one student per class, a check-in closes
+after 10 minutes or when you click *Stop*, and nothing is saved until you approve it.
+
 ## How to use
 
 The front page explains SnapRoll and has two buttons: **Sign in** and **Create account**.
@@ -65,8 +96,7 @@ happens), **Request OD** (send an OD letter with proofs and follow its status), 
 Forgot the password? A teacher opens **Manage Students**, picks the student and clicks
 **Remove login**. The student can then create a new account; their attendance is kept.
 
-After 5 wrong tries, that account must wait 60 seconds. Refreshing the browser page signs
-you out.
+After 5 wrong tries, that account must wait 60 seconds.
 
 ### Allowed teachers list (admin only)
 
@@ -116,7 +146,9 @@ teacher with full access (the first section, *General*, exists already).
    filled in. For a big class, take one photo of each side and one of the back rows: each
    photo is scanned on its own (about 10-15 s each) and every student is counted once.
 4. **Dashboard** - see percentages and charts, download CSV files, and email the students
-   below 75%.
+   below 75%. **📉 Attendance is falling** lists students whose attendance in the last 14
+   days is 20 or more points lower than before (for example 95% → 51%), so you can talk to
+   them before they fall below 75%.
 5. **Student Report** - see one student's attendance in every subject.
 6. **Edit Attendance** - correct a class that was already saved.
 7. **On Duty (OD)** - at the top, the **OD requests** students sent: read the letter, open the
@@ -131,7 +163,9 @@ teacher with full access (the first section, *General*, exists already).
 10. **Accuracy Test** - see below.
 11. **Backup** (full access) - *Prepare backup* then *Download*; keep the file private (it
     has face data and login hashes). *Restore* checks the file first, and saves a copy of
-    the current data in the `backups` folder before replacing anything.
+    the current data in the `backups` folder before replacing anything. SnapRoll also makes an
+    **automatic backup every day** (`backups/auto_YYYY-MM-DD.db`, the newest 7 are kept)
+    while `server.py` runs. Demo data is not backed up.
 12. **My Account** - your classes, and change your PIN.
 
 ### Email alerts (optional)
@@ -245,6 +279,7 @@ Build it by hand with `python demo_data.py`.
 |---|---|
 | `server.py` | The website's server: sign-in, permissions and the JSON API (`python server.py`) |
 | `web/index.html`, `web/style.css`, `web/app.js` | The website itself: every page, the design and colours |
+| `web/theme.js` | Applies dark or light mode before the page is drawn (no white flash) |
 | `app.py` | The old Streamlit version (still works, not needed) |
 | `face_engine.py` | Detection, embeddings, matching, proxy check, drawing |
 | `auth.py` | Signing in: teachers (email + teacher ID + PIN) and students (password) |
@@ -255,11 +290,13 @@ Build it by hand with `python demo_data.py`.
 | `accuracy_test.py` | Measures accuracy on a real class photo |
 | `benchmark_lfw.py` | Accuracy test on the public LFW dataset |
 | `docs/screenshots/` | Screenshots used in this README (demo mode, made-up data) |
+| `tests/` | Automatic tests; they run on GitHub after every push (`.github/workflows/tests.yml`) |
 | `requirements.txt` | Packages to install |
 | `.streamlit/config.toml` | App settings: colours, and only this laptop can open the app |
 | `attendance.db` | Your data, created on first run. Do not share or upload it |
 | `demo.db` | Sample data for demo mode (made up, rebuilt daily) |
-| `backups/` | Copies of the data made before a restore. Do not share or upload it |
+| `sessions.db` | Who is signed in (token hashes only), so a restart keeps people signed in |
+| `backups/` | Daily automatic backups and copies made before a restore. Do not share or upload it |
 
 ## Known limits
 
@@ -271,8 +308,11 @@ Build it by hand with `python demo_data.py`.
   and are deleted automatically 30 days after the decision (the letter and file names stay).
   Until then they are also inside backups. Each file is checked by its content, not its name,
   so only real PDF, JPG and PNG files are accepted (5 MB each, 3 per request).
-- Sign-ins are kept in the server's memory: restarting `server.py` signs everybody out, and
-  a visit with no click for 8 hours is signed out too.
+- A visit with no click for 8 hours is signed out. A scan that is being reviewed is kept in
+  memory only (photos are never saved), so restarting `server.py` during a review means
+  scanning again.
+- QR check-in needs the teacher's laptop and the phones on the same Wi-Fi (college Wi-Fi
+  sometimes blocks devices from reaching each other; a phone hotspot from the teacher works).
 - The login protects the web page, not the files. Anyone who can open this folder can copy
   or change `attendance.db`, so keep your Windows account locked.
 - A teacher's PIN is made at their first sign-in. Until then (and right after a
@@ -288,6 +328,16 @@ Build it by hand with `python demo_data.py`.
 - One attendance record per student, per subject, per day.
 - Every student in a section belongs to every subject of that section.
 
+## Tests
+
+```powershell
+python -m unittest discover tests -v
+```
+
+15 automatic tests (pages, permissions, saved sign-ins, QR check-in, the phone guard, daily
+backups, the falling-attendance warning, the OD letter). They use demo data only and never
+touch `attendance.db`. GitHub runs them on Windows and Linux after every push.
+
 ## Problems
 
 | Message | Fix |
@@ -295,3 +345,5 @@ Build it by hand with `python demo_data.py`.
 | `An Application Control policy has blocked this file` | Windows Smart App Control blocked a package. Install the exact versions in `requirements.txt` |
 | `No module named ...` | The venv is not active. Run `.\venv\Scripts\Activate.ps1` |
 | `Activate.ps1 cannot be loaded` | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once |
+| QR check-in: *needs phones to reach this laptop* | Start with `python server.py --lan` |
+| Phone cannot open the QR link | Same Wi-Fi? Allow Python on **Private networks** in Windows Firewall, or use a hotspot |

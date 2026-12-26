@@ -1,0 +1,9 @@
+# What the automatic tests need: the website without the face models
+# (the tests use demo data, so the ~210 MB of AI models are not downloaded).
+numpy==2.0.2
+pandas==2.2.3
+opencv-contrib-python-headless==4.10.0.84
+starlette==1.10.0
+uvicorn==0.57.0
+python-multipart==0.0.34
+qrcode==8.2

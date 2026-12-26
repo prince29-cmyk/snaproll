@@ -100,6 +100,20 @@
     button.disabled = true; button.textContent = "Please wait…";
     try { return await work(); } catch (error) { report(error); } finally { button.disabled = false; button.textContent = label; }
   }
+  // 🌙 / ☀️ button: switches dark mode and remembers it in this browser.
+  function themeButton(extra = "") {
+    const dark = () => document.documentElement.getAttribute("data-theme") === "dark";
+    const label = () => (dark() ? "☀️" : "🌙");
+    const title = () => (dark() ? "Switch to light mode" : "Switch to dark mode");
+    const btn = h("button", { class: `btn small theme-btn ${extra}`, type: "button", text: label(), title: title(), "aria-label": title() });
+    btn.addEventListener("click", () => {
+      const next = dark() ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("snaproll-theme", next); } catch { /* private mode */ }
+      document.querySelectorAll(".theme-btn").forEach((b) => { b.textContent = label(); b.title = title(); b.setAttribute("aria-label", title()); });
+    });
+    return btn;
+  }
   const note = (kind, ...text) => h("div", { class: `note ${kind}` }, h("p", {}, ...text));
   const skeleton = () => h("div", { class: "skeleton" });
 
@@ -374,6 +388,7 @@
     tip.style.display = "none";
     const me = state.me;
     if (!me) return;
+    if (routeName().startsWith("checkin/")) return renderCheckin(routeName().slice(8));
     if (!me.role) return renderPublic(routeName());
     if (me.role === "pin") return renderPin();
     renderShell(routeName());
@@ -391,6 +406,7 @@
         h("a", { href: "#/", text: "Privacy", onclick: (e) => { e.preventDefault(); scrollTo("privacy")(); } }),
         h("a", { href: "#/", text: "Demo", onclick: (e) => { e.preventDefault(); scrollTo("demo")(); } })),
       h("div", { class: "actions" },
+        themeButton("ghost"),
         h("a", { class: "btn ghost", href: "#/sign-up", text: "Create account" }),
         h("a", { class: "btn primary", href: "#/sign-in", text: "Sign in" }))));
   }
@@ -403,6 +419,28 @@
     if (name === "sign-up") return root.append(viewSignUp());
     root.append(viewLanding());
     window.scrollTo(0, 0);
+  }
+
+  // ================================================================ QR check-in (student's phone)
+  function renderCheckin(code) {
+    clear(root);
+    document.title = "Check in · SnapRoll";
+    const info = h("div", {}, skeleton());
+    const roll = h("input", { type: "text", autocomplete: "username", placeholder: "e.g. CSE2301" });
+    const password = h("input", { type: "password", autocomplete: "current-password" });
+    const result = h("div");
+    const send = h("button", { class: "btn primary big", type: "submit", text: "✅ Check in" });
+    const form = h("form", { onsubmit: (e) => { e.preventDefault(); withButton(send, async () => {
+      const r = await api.post("/api/checkin", { code, roll: roll.value, password: password.value });
+      clear(result).append(note("good", r.message)); form.hidden = true;
+    }); } }, field("Roll number", roll), field("Password", password), send);
+    root.append(h("main", { class: "auth-wrap" }, h("div", { class: "auth-card" },
+      h("a", { class: "logo", href: "#/" }, h("img", { src: "/favicon.ico", alt: "" }), "SnapRoll"),
+      h("h1", { text: "📱 QR check-in" }), info, form, result,
+      h("p", { class: "muted", text: "Use your own phone and your SnapRoll student account. No account yet? Create one on the teacher's laptop first. Your teacher sees who checked in and confirms it." }))));
+    api.get("/api/checkin/info", { code }).then((c) => {
+      clear(info).append(note("info", `${c.subject} · ${c.section} · ${fmtDate(c.date)}`));
+    }).catch((error) => { clear(info).append(note("bad", error.message)); form.hidden = true; });
   }
 
   function person(size, label, unknown) {
@@ -590,6 +628,7 @@
         h("b", { text: `${me.role === "teacher" ? "👩‍🏫" : "🎓"} ${me.name}` }),
         h("small", { class: "muted", text: me.role === "teacher" ? `Teacher · ${me.id}` : `Student · ${me.id} · ${me.section}` }),
         h("div", { class: "btn-row" },
+          themeButton(),
           me.demo ? h("button", { class: "btn small", text: "🔄 Reset demo", onclick: (e) => withButton(e.target, async () => { await api.post("/api/demo/reset"); toast("Demo data rebuilt."); state.classes = null; render(); }) }) : null,
           h("button", { class: "btn small", text: me.demo ? "🚪 Leave demo" : "🚪 Log out", onclick: async () => { await api.post("/api/sign-out"); await moveTo("#/"); } }))));
     const main = h("div", { class: "page" });
@@ -649,6 +688,28 @@
     const strict = h("input", { type: "range", min: 0.2, max: 0.6, step: 0.01, value: state.me.match_default, oninput: () => { strictValue.textContent = Number(strict.value).toFixed(2); } });
     const find = h("button", { class: "btn primary big", text: "🔍 Find students", onclick: () => runScan() });
     const results = h("div");
+    const approved = new Set();     // rolls the teacher approved from the QR check-in
+    let review = null;
+    const qr = qrPanel({ choice: () => choice(), names: () => Object.fromEntries(((list && list.students) || []).map((st) => [st.roll, st.name])),
+      onapprove: (rolls) => {
+        rolls.forEach((r) => approved.add(r));
+        if (review) { rolls.forEach((r) => review.tick(r, true)); toast(`${rolls.length} student(s) ticked as present in the review list.`); }
+        else toast(`${rolls.length} student(s) approved. Add class photos and click Find students, or save with QR check-ins only.`, "info", 8000);
+        drawQrOnly();
+      } });
+    const qrOnly = h("div");
+    function drawQrOnly() {
+      clear(qrOnly);
+      if (scan || !approved.size || !list || !list.students.length) return;
+      const { section, subject, date } = choice();
+      const btn = h("button", { class: "btn small", text: `💾 Save with QR check-ins only (${approved.size} present)`, onclick: () => withButton(btn, async () => {
+        if (!confirm(`Save ${subject}, ${section}, ${fmtDate(date)} with only the ${approved.size} approved student(s) present and everyone else absent?`)) return;
+        const status = Object.fromEntries(list.students.map((st) => [st.roll, approved.has(st.roll) ? "Present" : "Absent"]));
+        done(await api.post("/api/t/save", { section, subject, date, status }));
+        approved.clear(); drawQrOnly(); loadList();
+      }) });
+      qrOnly.append(h("div", { class: "btn-row" }, btn, h("small", { class: "muted", text: "No class photo needed." })));
+    }
 
     function choice() { return { ...picker.value(), date: dateInput.value }; }
     async function loadList() {
@@ -662,6 +723,7 @@
       else listInfo.append(h("p", { class: "muted", text: `${list.students.length} student(s) in ${section}.` }));
       if (list.exists) listInfo.append(note("warn", `${subject} in ${section} already has attendance for ${fmtDate(date)}. Saving replaces it (the changes are kept in the Edit History).`));
       if (scan) drawResults();
+      drawQrOnly();
     }
     async function runScan() {
       const files = photos.files();
@@ -680,6 +742,7 @@
     }
     function drawResults() {
       clear(results);
+      review = null;
       if (!scan) return;
       const { section, subject, date } = choice();
       if (scan.section !== section) return results.append(note("info", "You changed the section. Click Find students again."));
@@ -700,7 +763,6 @@
       const students = (list && list.students) || [];
       const names = Object.fromEntries(students.map((st) => [st.roll, st.name]));
       const assigned = {};          // face number -> roll
-      let review;
       if (scan.unknown.length) {
         const choices = [["", "Not a student / skip"]].concat(students.filter((st) => !(st.roll in recognised)).map((st) => [st.roll, `${st.roll} - ${st.name}`]));
         results.append(panel("❓ Who is this?",
@@ -716,14 +778,14 @@
               if (old && !Object.values(assigned).includes(old)) review.tick(old, false);
             }))))));
       }
-      const initial = students.filter((st) => st.roll in recognised).map((st) => st.roll);
+      const initial = students.filter((st) => st.roll in recognised || approved.has(st.roll)).map((st) => st.roll);
       const presentCount = h("b");
       review = table({
         rows: students, select: { key: "roll", label: "Present", initial }, search: "🔍 Find a student…",
         onselect: (set) => { presentCount.textContent = `${set.size} of ${students.length} present`; },
         columns: [{ key: "roll", label: "Roll" }, { key: "name", label: "Name" },
           { key: "od", label: "OD", render: (r) => (r.od ? h("span", { class: "pill od", text: `🏅 ${r.od}` }) : "") },
-          { key: "distance", label: "Match", num: true, render: (r) => (r.roll in recognised ? recognised[r.roll].toFixed(2) : "") }],
+          { key: "distance", label: "Match", num: true, render: (r) => (r.roll in recognised ? recognised[r.roll].toFixed(2) : approved.has(r.roll) ? "📱 QR" : "") }],
       });
       presentCount.textContent = `${initial.length} of ${students.length} present`;
       const save = h("button", { class: "btn primary big", text: "💾 Save attendance", onclick: () => withButton(save, async () => {
@@ -736,7 +798,7 @@
         }
         const status = Object.fromEntries(students.map((st) => [st.roll, review.chosen.has(st.roll) ? "Present" : "Absent"]));
         const result = await api.post("/api/t/save", { section, subject, date, status, assigned, scan_id: scan.id });
-        done(result); scan = null; photos.clear(); drawResults(); loadList(); window.scrollTo({ top: 0, behavior: "smooth" });
+        done(result); scan = null; review = null; approved.clear(); photos.clear(); drawResults(); loadList(); window.scrollTo({ top: 0, behavior: "smooth" });
       }) });
       results.append(panel("Review before saving",
         h("p", { text: "Tick or untick Present to correct any mistake. Match: 0 = perfect, close to the limit = double-check." }),
@@ -751,8 +813,50 @@
           field(h("span", {}, "Match strictness (lower = stricter): ", strictValue), strict),
           h("p", { class: "muted", text: "0.40 is the tested best balance. Faces in poor light automatically get a stricter 0.38." })),
         h("div", { class: "btn-row" }, find, state.me.engine_ready ? null : h("small", { class: "muted", text: "The face engine is still starting; the first scan may take a little longer." }))),
+      panel("📱 QR check-in", h("p", { class: "muted", text: "For students the camera missed (mask, bad light, hidden face): they scan a QR code with their phone and sign in. You approve who is really here." }), qr.el, qrOnly),
       results);
     loadList();
+  }
+
+  function qrPanel({ choice, names, onapprove }) {
+    const el = h("div");
+    let id = null, timer = null;
+    let picked = new Set();        // kept while the list refreshes every 3 seconds
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    state.cleanups.push(stop);
+    const startBtn = h("button", { class: "btn soft", text: "📱 Start QR check-in", onclick: () => withButton(startBtn, async () => {
+      const d = await api.post("/api/t/checkin/start", choice());
+      id = d.id; picked = new Set(); draw(d); stop(); timer = setInterval(poll, 3000);
+    }) });
+    async function poll() {
+      if (!document.body.contains(el)) return stop();
+      try { draw(await api.get("/api/t/checkin", { id })); } catch (error) { stop(); report(error); }
+    }
+    function draw(d) {
+      clear(el);
+      if (d.closed) { stop(); el.append(note("info", `Check-in closed. ${d.students.length} student(s) checked in.`)); }
+      const { section, subject } = choice();
+      const known = names();
+      const t = table({ rows: d.students.map((x) => ({ ...x, name: known[x.roll] || x.name })), empty: "Nobody has checked in yet.",
+        select: { key: "roll", label: "Approve", initial: [...picked] }, onselect: (set) => { picked = new Set(set); },
+        columns: [{ key: "roll", label: "Roll" }, { key: "name", label: "Name" }, { key: "at", label: "Time" }] });
+      const approve = h("button", { class: "btn primary", text: "✅ Mark approved as present", onclick: () => {
+        const rolls = [...t.chosen]; if (!rolls.length) return toast("Tick the students who are really in class.", "error"); onapprove(rolls);
+      } });
+      el.append(h("div", { class: "qr-wrap" },
+        d.closed ? null : h("div", { class: "qr-box" },
+          h("img", { class: "qr", src: d.qr, alt: "QR code for check-in" }),
+          h("small", { class: "muted", text: `New code in ${d.refresh_in}s · closes in ${Math.ceil(d.seconds_left / 60)} min` })),
+        h("div", { class: "qr-side" },
+          h("p", {}, h("b", { text: `${subject} · ${section}` })),
+          d.closed ? null : h("p", { class: "muted" }, "Students on the same Wi-Fi scan the code, or open ", h("code", { text: d.link.split("#")[0] }), "."),
+          h("p", {}, h("b", { text: `${d.students.length} checked in` })),
+          t.el,
+          h("div", { class: "btn-row" }, approve,
+            d.closed ? startBtn : h("button", { class: "btn small danger", text: "⏹ Stop check-in", onclick: async () => { await api.post("/api/t/checkin/stop", { id }); poll(); } })))));
+    }
+    el.append(startBtn);
+    return { el };
   }
 
   async function pageRegister(box) {
@@ -805,6 +909,7 @@
         lowPanel.append(emailBox(d, section, subject));
       }
       out.append(lowPanel);
+      if (d.falling && d.falling.length) out.append(fallingPanel(d));
       out.append(panel("All students", table({ columns: SUMMARY_COLUMNS(), rows: d.summary, search: "🔍 Search by name or roll number" }).el));
       const charts = h("div", { class: d.by_subject.length ? "cols-2" : "" });
       if (d.by_subject.length) charts.append(panel("Attendance by subject", barChart(d.by_subject, { horizontal: true })));
@@ -816,6 +921,20 @@
         csvButton("All records (CSV)", "attendance_records.csv", ["date", "section", "subject", "roll", "name", "status"].map((k) => ({ key: k, label: k })), d.records))));
     }
     load();
+  }
+
+  // Students whose attendance dropped a lot in the last 2 weeks: a warning
+  // before they fall below the limit.
+  function fallingPanel(d) {
+    return panel(`📉 Attendance is falling (${d.falling.length})`,
+      h("p", { class: "muted", text: `Much lower in the last ${d.trend_days} days than before. Talk to them early, before they fall below ${LOW()}%.` }),
+      table({ columns: [
+        { key: "roll", label: "Roll" }, { key: "name", label: "Name" },
+        { key: "before", label: "Before", render: (r) => pctText(r.before), csv: (r) => r.before },
+        { key: "recent", label: `Last ${d.trend_days} days`, render: (r) => h("b", { class: "down", text: pctText(r.recent) }), csv: (r) => r.recent },
+        { key: "drop", label: "Change", render: (r) => h("span", { class: "trend-down", text: `▼ ${Number(r.drop).toFixed(1)}` }), csv: (r) => -r.drop },
+        { key: "overall", label: "Overall", render: (r) => pctBar(r.overall), csv: (r) => r.overall },
+      ], rows: d.falling }).el);
   }
 
   function emailBox(d, section, subject) {

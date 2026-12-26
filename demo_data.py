@@ -134,18 +134,26 @@ def _how_regular(rng, section):
     return chance
 
 
+def _slipping(section):
+    """Two students per section who came often, then stopped in the last 2 weeks
+    (so the dashboard's "attendance is falling" warning has something to show)."""
+    return {roll for number, roll in enumerate(roll_numbers(section)) if number % 7 == 5}
+
+
 def _add_attendance(rng):
     """Every class of the last few weeks that has already finished."""
     now = datetime.now()
     for section in SECTIONS:
         chance = _how_regular(rng, section)
+        slipping = _slipping(section)
         timetable = db.get_timetable(section)
         for back in range(WEEKS * 7, -1, -1):
             day = now.date() - timedelta(days=back)
             for lesson in timetable[timetable["day"] == day.weekday()].itertuples():
                 if back == 0 and lesson.end_time > f"{now:%H:%M}":
                     continue                  # this class has not finished yet
-                status = {roll: "Present" if rng.random() < p else "Absent"
+                status = {roll: "Present" if rng.random() < (
+                              0.45 if roll in slipping and back < 14 else p) else "Absent"
                           for roll, p in chance.items()}
                 teacher = DEMO_JAVA_TEACHER if lesson.subject == "Java" else DEMO_TEACHER
                 db.save_attendance(section, lesson.subject, day.isoformat(), status, by=teacher)
