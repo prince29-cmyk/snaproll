@@ -1,45 +1,119 @@
-# SnapRoll - Smart Attendance System using Face Recognition
+<div align="center">
 
-A teacher takes one photo of the class. SnapRoll finds every face, recognises the
-registered students and fills in the attendance. The teacher checks the list before
-anything is saved.
+<img src="web/favicon.svg" width="96" alt="SnapRoll logo">
 
-## Features
+# SnapRoll
 
-- Attendance from class photos (upload up to 3, e.g. left side, right side, back rows, or
-  use the webcam). A student seen in two photos is counted once
-- Take Attendance fills in the section and subject from the timetable when a class is on now
-- Separate attendance for each subject
-- Review and correct the list before saving
-- Proxy check: warns when a face looks like a printed photo or a phone screen
-- Front page about the project, with **Sign in** and **Create account**
-- Two kinds of users: **teachers** (sign in with college email + teacher ID from the allowed
-  list) and **students** (create their own account; can only look, never change anything)
-- Students see their attendance % in every subject and their upcoming classes
-- Weekly timetable, entered by teachers
-- Home page with today's numbers
-- Dashboard with charts, search, students below 75%, and CSV download
-- Student report showing how many classes a student must attend, or can miss, to stay at 75%
-- Edit or delete attendance that was already saved
-- On Duty (OD) for sports players and events: missed classes on the OD dates count as attended
-- Privacy: only face embeddings (lists of numbers) are stored, never photos
-- Accuracy benchmark on the public LFW face dataset, used to choose the match setting
-- Learns new looks (beard, haircut, glasses) from class photos the teacher confirms
-- **Sections** (like "CSE-A 2nd year"): each section has its own students and timetable
-- **Teacher classes**: each teacher only sees the sections + subjects the admin gave them
-- **Teacher PIN**: a 6-digit PIN the teacher makes at the first sign-in
-- **Edit History**: who took, changed or deleted attendance, and when (old → new status)
-- **Accuracy Test page**: test a real class photo in the app; every run is saved, so you
-  have real accuracy numbers to show
-- **Email alerts** to students below 75% (from a Gmail account)
-- **Backup & Restore** of all the data
-- **OD requests from students**: a student writes the request (event, organiser, venue, dates,
-  reason), SnapRoll turns it into a formal letter, the student attaches 1-3 proofs (PDF/JPG/PNG),
-  and the class advisor approves (OD is given automatically) or rejects with a reason
-- **"Can I skip?"** page for students: how many classes they can miss in each subject, and a
-  planner ("if I miss 2 and then attend 3, where will I be?")
-- **Demo mode**: a separate demo database with sample students and 4 weeks of attendance,
-  for showing SnapRoll without touching your real data
+### Attendance for the whole class, from one photo 📸
+
+A teacher takes one photo of the class. SnapRoll finds every face, recognises the registered
+students and fills in the attendance. The teacher checks the list before anything is saved.
+
+![Python](https://img.shields.io/badge/Python-3.11-8A2B0E?style=for-the-badge&logo=python&logoColor=FFD3AC)
+![Face recognition](https://img.shields.io/badge/Face_AI-Facenet512_·_RetinaFace-E35336?style=for-the-badge)
+![Starlette](https://img.shields.io/badge/Web-Starlette_+_Vanilla_JS-9988A1?style=for-the-badge)
+![SQLite](https://img.shields.io/badge/Data-SQLite-8A2B0E?style=for-the-badge&logo=sqlite&logoColor=FFD3AC)
+![Offline](https://img.shields.io/badge/Runs-100%25_offline-E35336?style=for-the-badge)
+
+**90.9%** accuracy on the LFW benchmark &nbsp;·&nbsp; **~13 s** per class photo &nbsp;·&nbsp; **0** photos stored
+
+[Preview](#-preview) · [Features](#-features) · [Quick start](#-quick-start) · [How it works](#how-it-works) · [Full guide](#set-up-windows-powershell)
+
+<br>
+
+<img src="docs/screenshots/landing.png" alt="SnapRoll front page" width="100%">
+
+</div>
+
+---
+
+## 👀 Preview
+
+> All screenshots are from **demo mode**: made-up students and sample data.
+
+### For teachers
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/teacher_dashboard.png" alt="Dashboard"><br><b>📊 Dashboard</b>: averages, students below 75% and how many classes each one must attend</td>
+<td width="50%"><img src="docs/screenshots/teacher_take.png" alt="Take attendance"><br><b>📷 Take Attendance</b>: up to 3 class photos or the webcam, then check the list and save</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/teacher_od.png" alt="OD requests"><br><b>🏅 On Duty</b>: read a student's OD letter and proofs, then approve or reject</td>
+<td width="50%"><img src="docs/screenshots/teacher_timetable.png" alt="Timetable"><br><b>🗓️ Timetable</b>: weekly classes; Take Attendance fills in the class that is on now</td>
+</tr>
+</table>
+
+### For students
+
+<table>
+<tr>
+<td width="33%"><img src="docs/screenshots/student_attendance.png" alt="My attendance"><br><b>📈 My Attendance</b>: % in every subject</td>
+<td width="33%"><img src="docs/screenshots/student_skip.png" alt="Can I skip"><br><b>🤔 Can I skip?</b>: plan leave and see the % before it happens</td>
+<td width="33%"><img src="docs/screenshots/student_od_request.png" alt="Request OD"><br><b>📝 Request OD</b>: the form becomes a formal letter, with proofs attached</td>
+</tr>
+</table>
+
+### On a phone
+
+<p align="center">
+<img src="docs/screenshots/mobile_landing.png" alt="Front page on a phone" width="260">
+&nbsp;&nbsp;&nbsp;
+<img src="docs/screenshots/mobile_home.png" alt="Teacher home on a phone" width="260">
+</p>
+
+---
+
+## ✨ Features
+
+| | Feature | What it does |
+|---|---|---|
+| 📸 | **Attendance from photos** | Upload up to 3 class photos (left side, right side, back rows) or use the webcam. A student seen in two photos is counted once |
+| ✅ | **Teacher checks first** | Review and correct the list before saving. Green = recognised, red = unknown, orange = possible proxy |
+| 🛡️ | **Proxy check** | Warns when a face looks like a printed photo or a phone screen (MiniFASNet) |
+| 🧠 | **Learns new looks** | Beard, haircut or glasses: SnapRoll learns from class photos the teacher confirms |
+| 🗓️ | **Timetable aware** | Take Attendance fills in the section and subject when a class is on now |
+| 📊 | **Dashboard & reports** | Charts, search, students below 75%, CSV download, and how many classes each student must attend |
+| 📧 | **Email alerts** | Email the students below 75% from a Gmail account |
+| 🏅 | **On Duty (OD)** | Students send an OD letter with 1-3 proofs; the class advisor approves (OD is given automatically) or rejects with a reason |
+| 🤔 | **"Can I skip?"** | Students see how many classes they can miss and plan ahead |
+| 👥 | **Sections & roles** | Sections like *CSE-A 2nd year*; each teacher sees only the classes the admin gave them |
+| 🔐 | **Secure sign-in** | Teachers use email + teacher ID + a 6-digit PIN; students make their own account and can only look |
+| 📜 | **Edit History** | Who took, changed or deleted attendance, and when (old → new status) |
+| 🎯 | **Accuracy Test** | Test a real class photo inside the app; every run is saved, so you have real numbers to show |
+| 💾 | **Backup & Restore** | Download all data; restore checks the file and keeps a safety copy first |
+| 🎬 | **Demo mode** | 30 sample students and 4 weeks of attendance, without touching your real data |
+| 🔒 | **Privacy first** | Only face embeddings (lists of numbers) are stored, never photos |
+
+---
+
+## 🚀 Quick start
+
+```powershell
+git clone https://github.com/prince29-cmyk/snaproll.git
+cd snaproll
+py -3.11 -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python server.py
+```
+
+Open **http://localhost:8502** and click **Try the live demo**. No sign-in needed.
+
+### Built with
+
+| Part | Tools |
+|---|---|
+| Face detection | RetinaFace |
+| Face recognition | Facenet512 (512-number embeddings, cosine distance), via DeepFace + ONNX Runtime (CPU only) |
+| Proxy check | MiniFASNet anti-spoofing |
+| Server | Python, Starlette, Uvicorn |
+| Website | HTML, CSS, vanilla JavaScript (no framework, fast to load) |
+| Data | SQLite |
+
+---
+
+# 📖 Full guide
 
 ## Set up (Windows, PowerShell)
 
@@ -293,6 +367,7 @@ Build it by hand with `python demo_data.py`.
 | `database.py` | Saving and loading with SQLite |
 | `accuracy_test.py` | Measures accuracy on a real class photo |
 | `benchmark_lfw.py` | Accuracy test on the public LFW dataset |
+| `docs/screenshots/` | Screenshots used in this README (demo mode, made-up data) |
 | `requirements.txt` | Packages to install |
 | `.streamlit/config.toml` | App settings: colours, and only this laptop can open the app |
 | `attendance.db` | Your data, created on first run. Do not share or upload it |
